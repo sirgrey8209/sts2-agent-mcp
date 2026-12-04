@@ -51,7 +51,7 @@ public static class ModEntry
                 .Add(new OpenTool())
                 .Add(new MarkTool())
                 .Add(new ActTool(runner, external: false, guard: ChatSessions.ActRefusal, name: "operate"))
-                .Add(new WaitTool())
+                .Add(new NotifyTool())
                 .Add(new NotesTool());
             var devTools = new ToolRegistry()
                 .Add(new StateTool(runner))

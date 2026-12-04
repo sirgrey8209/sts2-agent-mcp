@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Rooms;
 using Sts2AgentMcp.Game;
@@ -15,9 +16,9 @@ using Sts2AgentMcp.Session;
 namespace Sts2AgentMcp.Chat;
 
 /// <summary>
-/// The chat's conversations (docs/chat-roadmap.md): one control session for the main menu (kept across game starts)
-/// and one play session per run (a new conversation for every run, so a long evening of runs never piles up into one
-/// compacted conversation). The chat panel shows the session that fits where the player is; each session keeps its
+/// The chat's conversations (docs/chat-roadmap.md): one session per run (a new conversation for every run, so a long
+/// evening of runs never piles up into one compacted conversation). At the main menu the next run's session is already
+/// open: what the player says there goes on in the run they start next (a continued run resumes its own). The chat panel shows the session that fits where the player is; each session keeps its
 /// own transcript, shown again when the chat switches back to it.
 ///
 /// What goes to a play session besides the player's words: the run brief before its first message (play level, the
@@ -41,7 +42,10 @@ internal static class ChatSessions
     private static ChatPanel? _panel;
     private static SessionStore _store = null!;
     private static AuthState? _auth;
+    /// <summary>The last run's session: the one in the run, and still at the main menu until a new run starts.</summary>
     private static AgentSession? _play;
+    /// <summary>A temporary session at the main menu when there is no run's session yet (it does not go into a run).</summary>
+    private static AgentSession? _temp;
     private static AgentSession? _active;
     private static readonly Dictionary<AgentSession, List<Item>> Transcripts = new();
     private static readonly HashSet<AgentSession> Briefed = new();
@@ -95,14 +99,15 @@ internal static class ChatSessions
         MainThread.Every(TimeSpan.FromMilliseconds(500), TryAuto);
         // The player plays: card selections go to the agent only while it acts, and the game is covered meanwhile.
         ChoiceBroker.Instance.AlwaysIntercept = false;
+        ApplyLevelToChoices();
         Tools.ExternalPlay.Started += OnExternalPlay;
         InputLock.Install();
         AgentLock.BusyChanged += busy => _panel?.SetAgentBusy(busy);
         ScreenMarks.Clicked += MarkPressed;
         panel.PlanPressed += MarkPressed;
-        // The chat has an agent only inside a run (one session per run); at the main menu it waits for a run.
+        // One session per run; at the main menu the next run's session is already there to talk with.
         if (GameWatch.RunKey is { } run) Activate(Play(run));
-        else ShowMenu();
+        else ShowMenu(greet: true);
     }
 
     public static void SetAuth(AuthState state)
@@ -176,8 +181,15 @@ internal static class ChatSessions
         _config.SaveChatPlayLevel(Prompts.LevelKey(level));
         _levelChanged = true;
         _autoPaused = false;
+        ApplyLevelToChoices();
         UpdateStatus();
     }
+
+    /// <summary>
+    /// The in-game chat never takes the game's card selections, at any level: they always show on the game's own
+    /// screens, also when they come up while the agent acts (the agent reads them with look and picks there).
+    /// </summary>
+    private static void ApplyLevelToChoices() => ChoiceBroker.Instance.InterceptWhileActing = false;
 
     // ---- showing things (chat tools) ----
 
@@ -290,31 +302,66 @@ internal static class ChatSessions
     // ---- sessions ----
 
     private static IEnumerable<AgentSession> AllSessions() =>
-        new[] { _play }.Where(s => s != null).Select(s => s!);
+        new[] { _play, _temp }.Where(s => s != null).Select(s => s!).Distinct();
 
+    /// <summary>
+    /// The run's session: a run seen before (continued) resumes its own conversation, a new run starts a new one.
+    /// The menu's temporary conversation does not go into the run.
+    /// </summary>
     private static AgentSession Play(string runKey)
     {
         if (_play?.RunKey == runKey) return _play;
         string? resume = _store.PlayId(runKey);
         var session = NewSession(runKey, resume);
-        session.SessionIdChanged += id => MainThread.Run(() => _store.SetPlayId(runKey, id));
         // A resumed conversation already had its brief.
         if (resume != null) Briefed.Add(session);
+        if (_play != null && _play != session && !ReportRequested.Contains(_play.RunKey ?? "")) _play.Stop();
         _play = session;
+        _store.LastRun = runKey;
+        if (_temp != null)
+        {
+            _temp.Stop();
+            _temp = null;
+        }
         return session;
     }
 
-    private static AgentSession NewSession(string runKey, string? resume)
+    /// <summary>
+    /// The session at the main menu: the last run's (it stays until a new run starts, also across game starts), or,
+    /// when there is none, a temporary one that does not go into the next run.
+    /// </summary>
+    private static AgentSession MenuSession()
     {
-        // The run's character picks its tips fragment (read now, on the main thread).
-        string? character = Text.Of(() => GameCtx.Capture().Me?.Character.Id.Entry);
-        var session = new AgentSession(_config, runKey, resume, () => Prompts.System(Level, character));
+        if (_play != null) return _play;
+        if (_store.LastRun is { } last && _store.AnyId(last) is { } id)
+        {
+            var session = NewSession(last, id);
+            Briefed.Add(session);
+            _play = session;
+            return session;
+        }
+        return _temp ??= NewSession(null, null);
+    }
+
+    private static AgentSession NewSession(string? runKey, string? resume)
+    {
+        AgentSession? session = null;
+        session = new AgentSession(_config, runKey, resume, () => Prompts.System(Level, session!.Character));
+        // The run's character picks its tips fragment (read now, on the main thread; none at the menu).
+        if (runKey != null && GameWatch.RunKey == runKey) session.Character = CurrentCharacter();
         session.Event += ev => MainThread.Run(() => OnEvent(session, ev));
+        // A run's conversation id is kept to resume it; the menu's temporary one is not kept.
+        session.SessionIdChanged += id => MainThread.Run(() =>
+        {
+            if (session.RunKey is { } key) _store.SetPlayId(key, id);
+        });
         session.Auth = _auth;
         // A resumed conversation shows again what was said before (read from Claude Code's own record of it).
         Transcripts[session] = resume != null ? LoadHistory(resume) : new List<Item>();
         return session;
     }
+
+    private static string? CurrentCharacter() => Text.Of(() => GameCtx.Capture().Me?.Character.Id.Entry);
 
     private static AgentSession Activate(AgentSession session)
     {
@@ -322,7 +369,9 @@ internal static class ChatSessions
         _active = session;
         Signals.Clear();
         Replay();
-        _panel?.AddNote($"런 · {Prompts.LevelName(Level)}");
+        _panel?.AddNote(session.RunKey == null
+            ? "메인 메뉴 · 임시 대화예요(런을 시작하면 새 대화가 시작돼요)"
+            : GameWatch.RunKey == null ? "메인 메뉴 · 지난 런의 대화예요(새 런을 시작하면 새 대화가 시작돼요)" : $"런 · {Prompts.LevelName(Level)}");
         UpdateStatus();
         return session;
     }
@@ -368,7 +417,7 @@ internal static class ChatSessions
         _panel.SetStatus(StatusPrefix() + "메시지를 보내면 연결해요");
     }
 
-    private static string StatusPrefix() => _active != null ? $"{Prompts.LevelName(Level)} · " : "메인 메뉴 · ";
+    private static string StatusPrefix() => _active?.RunKey != null ? $"{Prompts.LevelName(Level)} · " : "메인 메뉴 · ";
 
     // ---- run changes ----
 
@@ -380,20 +429,25 @@ internal static class ChatSessions
         _logMark = EventLog.Mark();
         Views.Clear();
 
-        if (old != null && _play?.RunKey == old)
+        if (old != null && _play?.RunKey == old && key == null)
         {
-            var ended = _play;
-            // A run left without the game over screen (abandoned, or quit to the menu to continue later): a run
-            // still saved can be continued, so only an abandoned one would need a report; it is not asked here.
-            if (!ReportRequested.Contains(old)) ended.Stop();
+            // Back at the menu: the run's conversation stays (the process ends; it resumes with the next message).
+            var left = _play;
+            if (!ReportRequested.Contains(old) && left.Idle) left.Stop();
+            const string note = "메인 메뉴로 돌아왔어요. 새 런을 시작하기 전까지 이 대화가 이어져요.";
+            Record(left, new Item("note", note));
+            if (left == _active) _panel?.AddNote(note);
         }
 
         if (key != null)
         {
+            // A run that already has a conversation is a continued one.
+            bool continued = _store.PlayId(key) != null;
             var session = Play(key);
             Activate(session);
-            // In the levels where the agent plays, it starts right away.
-            if (Level is PlayLevel.CoHigh or PlayLevel.Auto && Connected) SendAuto(session, "런이 시작됐습니다. 진행하세요.");
+            UpdateStatus();
+            // A new run opens with the agent: it introduces Neow's offer (in the levels where it plays, it goes on).
+            if (!continued) StartRun(session);
         }
         else
         {
@@ -401,18 +455,65 @@ internal static class ChatSessions
         }
     }
 
-    private const string MenuNote = "런을 시작하면 이 런의 에이전트와 이야기할 수 있어요.";
-
-    /// <summary>No run: no agent. The chat is cleared and says so.</summary>
-    private static void ShowMenu()
+    /// <summary>
+    /// A new run started: the agent opens it without waiting to be asked. Waits a moment so the first screen (Neow) is
+    /// up; in commentary and co-play (Low) it introduces Neow's offer, in the levels where it plays it goes on.
+    /// </summary>
+    private static void StartRun(AgentSession session)
     {
-        _active = null;
-        Signals.Clear();
-        _panel?.ClearMessages();
-        _panel?.ShowTyping(false);
-        _panel?.AddNote(MenuNote);
-        UpdateStatus();
+        string what = Level is PlayLevel.CoHigh or PlayLevel.Auto
+            ? "런이 시작됐습니다. 진행하세요."
+            : NewRunText;
+        Task.Delay(2000).ContinueWith(_ => MainThread.Run(() =>
+        {
+            if (session != _active || !Connected || GameWatch.RunKey != session.RunKey) return;
+            SendAuto(session, what);
+        }));
     }
+
+    private const string MenuNote = "아직 대화할 에이전트가 없어요.";
+
+    /// <summary>No run: the last run's session, or a temporary one, is the one to talk with.</summary>
+    private static void ShowMenu(bool greet = false)
+    {
+        Signals.Clear();
+        bool fresh = _play == null && _temp == null;
+        var session = Activate(MenuSession());
+        UpdateStatus();
+        // The agent speaks first when the game starts at the menu, or when a new temporary conversation opens.
+        if (greet || fresh && session == _temp) Greet(session);
+    }
+
+    private static readonly HashSet<AgentSession> Greeted = new();
+
+    /// <summary>
+    /// At the main menu the agent opens with a line of its own (once per session and game start). The login check may
+    /// still be running when the game starts, so it waits for the chat to be connected.
+    /// </summary>
+    private static void Greet(AgentSession session)
+    {
+        if (!Greeted.Add(session)) return;
+        DateTime? menuSince = null;
+        _ = MainThread.Poll(() =>
+        {
+            if (session != _active || GameWatch.RunKey != null || _lastUserMessage > DateTime.MinValue) return "skip";
+            // Only once the main menu itself is on screen (not during the logo animation at start), for a moment.
+            if (NGame.Instance?.MainMenu is not { } menu || !Ui.IsVisible(menu) || NLogoAnimationShown())
+            {
+                menuSince = null;
+                return null;
+            }
+            menuSince ??= DateTime.UtcNow;
+            if (DateTime.UtcNow - menuSince < TimeSpan.FromSeconds(1.5)) return null;
+            if (!Connected || !session.Idle) return null;
+            SendAuto(session, GreetText);
+            return "sent";
+        }, TimeSpan.FromMinutes(3), () => "timeout");
+    }
+
+    /// <summary>The logo animation at game start is still on screen.</summary>
+    private static bool NLogoAnimationShown() =>
+        GameCtx.Capture().Screen?.GetType().Name == "NLogoAnimation";
 
     private static void OnSignal(GameSignal signal)
     {
@@ -438,6 +539,8 @@ internal static class ChatSessions
         if (signal.Kind == "room") OpenShopOnEntry();
         if (_active == null) return;
         if (!Wants(Level, signal.Kind)) return;
+        // What happens while the agent is in a turn (mostly its own operate) it sees in that turn's results.
+        if (!_active.Idle || AgentLock.Busy) return;
         Signals.Add(signal.Text);
     }
 
@@ -493,17 +596,67 @@ internal static class ChatSessions
     /// Main thread. Why the chat's agent may not act now (null: it may): an outside client is playing; the
     /// commentary level; or, at co-play (Low), a turn the chat started itself (the player did not ask).
     /// </summary>
-    public static string? ActRefusal()
+    public static string? ActRefusal(IReadOnlyList<string> actions)
     {
         if (_externalHold || Tools.ExternalPlay.Running)
             return "Another MCP client is playing this game right now; do not act. Tell the player in one line if needed.";
-        if (_active == null) return "No run is in progress: there is nothing to act on.";
+        if (_active == null) return "There is no chat session to act for.";
         if (Level == PlayLevel.Commentary)
             return "Play level is commentary: you do not act. Comment only; the player plays.";
-        if (Level == PlayLevel.CoLow && _autoTurn)
-            return "Play level is co-play (Low) and this turn is an automatic notice, not a player's request: do not act. " +
-                   "Say what matters for the player's next decision in a line or two; the player plays.";
+        // Nothing to decide (only "proceed", or taking what has no reason to be left) is just done, also on an
+        // automatic notice.
+        if (Level == PlayLevel.CoLow && _autoTurn && NothingToDecide(actions) is { } why)
+            return "Play level is co-play (Low) and this turn is an automatic notice, not a player's request: " + why +
+                   " Say what matters for the player's next decision in a line or two; the player plays.";
         return null;
+    }
+
+    /// <summary>
+    /// Main thread. Null when these actions decide nothing: going on from a screen whose only action is proceed;
+    /// taking gold, relics, or potions while a potion slot is free from the rewards list (highest index first, so
+    /// the numbers stay right); opening a chest and taking its relic. Otherwise why not.
+    /// </summary>
+    private static string? NothingToDecide(IReadOnlyList<string> actions)
+    {
+        const string refuse = "do not act, except to go on from a screen with a single option or to take free rewards.";
+        try
+        {
+            var ctx = GameCtx.Capture();
+            var handler = Sts2AgentMcp.Screens.ScreenRegistry.Find(ctx);
+            string offered = handler.Render(ctx, false).Actions.Trim();
+            if (offered == "proceed" || offered.StartsWith("proceed (", StringComparison.Ordinal))
+                return actions.All(a => a is "proceed" or "choose 0") ? null : refuse;
+            if (handler.Kind == "treasure")
+                return actions.All(a => a is "open" or "choose 0") ? null : refuse;
+            if (handler.Kind != "rewards") return refuse;
+
+            var listed = Sts2AgentMcp.Screens.RewardsHandler.Listed(ctx);
+            int freeSlots = ctx.Me?.PotionSlots.Count(p => p == null) ?? 0;
+            int last = int.MaxValue;
+            foreach (var action in actions)
+            {
+                var parts = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length != 2 || parts[0] != "choose" || !int.TryParse(parts[1], out int i) || i < 0 || i >= listed.Count) return refuse;
+                if (i >= last) return "take rewards from the highest number first (the list shifts after each one); " + refuse;
+                last = i;
+                switch (listed[i])
+                {
+                    case MegaCrit.Sts2.Core.Rewards.GoldReward:
+                    case MegaCrit.Sts2.Core.Rewards.RelicReward:
+                        break;
+                    case MegaCrit.Sts2.Core.Rewards.PotionReward when freeSlots > 0:
+                        freeSlots--;
+                        break;
+                    default:
+                        return refuse;
+                }
+            }
+            return null;
+        }
+        catch
+        {
+            return refuse;
+        }
     }
 
     /// <summary>Which moments get an automatic message, per play level. In the levels where the agent plays, the
@@ -544,10 +697,22 @@ internal static class ChatSessions
         _autoTurn = true;
         _lastAuto = DateTime.UtcNow;
         string text = "[자동] " + what;
-        Record(session, new Item("note", "자동: " + what));
-        if (session == _active) _panel?.AddNote("자동: " + what);
+        string shown = "자동: " + AutoLabel(what);
+        Record(session, new Item("note", shown));
+        if (session == _active) _panel?.AddNote(shown);
         session.Send(Compose(session, text), onReply);
     }
+
+    private const string GreetText = "메인 메뉴입니다. look으로 메뉴를 확인하고 플레이어에게 한두 문장으로 먼저 말을 거세요. 이어 할 런(계속)이 있으면 어떤 런인지 짧게 알려 주고, 없으면 새 런을 시작할지 물으세요.";
+    private const string NewRunText = "새 런이 시작됐습니다. look으로 첫 화면(니오우의 선택지)을 확인하고, 선택지마다 무엇을 주는지 한 줄씩 소개한 뒤 이번 런에 맞는 추천 하나와 이유를 말하세요. 플레이어가 고르거나 맡기면 그때 진행합니다.";
+
+    /// <summary>What the chat shows for an automatic message: the long instructions only as a short label.</summary>
+    private static string AutoLabel(string what) => what switch
+    {
+        GreetText => "메인 메뉴",
+        NewRunText => "새 런 시작",
+        _ => what,
+    };
 
     private static void RequestReport()
     {
@@ -650,11 +815,61 @@ internal static class ChatSessions
                 session.Stop();
                 sb.Append($"[설정] 플레이 단계가 {Prompts.LevelName(Level)}(으)로 바뀌었습니다.\n\n");
             }
+            if (SceneBrief(session) is { } scene) sb.Append(scene).Append("\n\n");
             if (GameLog() is { } log) sb.Append(log).Append("\n\n");
         }
         sb.Append(text);
         return sb.ToString();
     }
+
+    /// <summary>The scenes each session has had the guidance of (sent once per scene; again after a game start).</summary>
+    private static readonly Dictionary<AgentSession, HashSet<string>> SeenScenes = new();
+
+    /// <summary>
+    /// <c>[장면 지침: …]</c> with the guidance of the scene the game is in, the first time this session meets it
+    /// (prompts/scene-*.md), so the guidance is in front of the agent when it matters; null otherwise.
+    /// </summary>
+    private static string? SceneBrief(AgentSession session)
+    {
+        string? key = CurrentScene();
+        if (key == null) return null;
+        if (!SeenScenes.TryGetValue(session, out var seen)) SeenScenes[session] = seen = new HashSet<string>();
+        if (!seen.Add(key)) return null;
+        string text = Prompts.Scene(key);
+        return text.Length == 0 ? null : $"[장면 지침: {Prompts.SceneName(key)}]\n" + OneBlock(text);
+    }
+
+    /// <summary>Main thread. Which scene the game is in now (by the screen shown), or null for none with guidance.</summary>
+    private static string? CurrentScene()
+    {
+        try
+        {
+            var ctx = GameCtx.Capture();
+            string kind = Sts2AgentMcp.Screens.ScreenRegistry.Find(ctx).Kind;
+            return kind switch
+            {
+                "menu" or "lobby" => "menu",
+                "combat" => "combat",
+                "map" => "map",
+                "rewards" or "card_reward" => "rewards",
+                "event" => AtAncient(ctx) ? "ancient" : "event",
+                "crystal_sphere" => "event",
+                "rest_site" => "rest",
+                "shop" => "shop",
+                "treasure" => "treasure",
+                "choice" or "choose_card" or "card_grid" or "bundle" => "card-choice",
+                _ => null,
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool AtAncient(GameCtx ctx) =>
+        ctx.Run is { } run && run.VisitedMapCoords.Count > 0 &&
+        run.Map.GetPoint(run.VisitedMapCoords[^1])?.PointType == MegaCrit.Sts2.Core.Map.MapPointType.Ancient;
 
     /// <summary>Text without blank lines: the blocks put before a message end at the first blank line (so a saved
     /// conversation can be shown again without them, see <see cref="PlayerText"/>).</summary>
@@ -666,7 +881,7 @@ internal static class ChatSessions
 
     // ---- a resumed conversation, shown again ----
 
-    private static readonly string[] AddedBlocks = { "[런 브리핑]", "[게임 기록]", "[지난 런 보고]", "[설정]" }; // the report block: older control sessions
+    private static readonly string[] AddedBlocks = { "[런 브리핑]", "[게임 기록]", "[지난 런 보고]", "[설정]", "[장면 지침" }; // the report block: older control sessions
 
     /// <summary>
     /// The items of a saved conversation (Claude Code's <c>projects/.../&lt;id&gt;.jsonl</c> in the game's config
@@ -758,7 +973,7 @@ internal static class ChatSessions
             text = end < 0 ? "" : text[(end + 2)..].TrimStart();
         }
         if (text.Length == 0) return (null, "");
-        if (text.StartsWith("[자동] ", StringComparison.Ordinal)) return ("note", "자동: " + text["[자동] ".Length..]);
+        if (text.StartsWith("[자동] ", StringComparison.Ordinal)) return ("note", "자동: " + AutoLabel(text["[자동] ".Length..]));
         if (text.StartsWith("[런 종료]", StringComparison.Ordinal)) return ("note", "런이 끝나 보고를 요청했어요.");
         return ("user", text);
     }
@@ -777,8 +992,12 @@ internal static class ChatSessions
     private static string RunBrief()
     {
         var sb = new StringBuilder("[런 브리핑]\n");
+        string? character = GameWatch.RunKey != null ? CurrentCharacter() : null;
+        sb.Append(GameWatch.RunKey == null
+            ? "아직 런 시작 전(메인 메뉴)입니다. 이 대화는 메뉴에서만 쓰는 임시 대화이고, 런이 시작되면 새 대화가 그 런을 맡습니다.\n"
+            : $"런 진행 중 · 캐릭터: {character ?? "알 수 없음"}\n");
         sb.Append("플레이 단계: ").Append(Prompts.LevelName(Level)).Append('\n');
-        string notes = NotesStore.Brief(Text.Of(() => GameCtx.Capture().Me?.Character.Id.Entry));
+        string notes = NotesStore.Brief(character);
         if (notes.Length > 0) sb.Append("학습 메모 (/notes):\n").Append(OneBlock(notes)).Append('\n');
         return sb.ToString().TrimEnd();
     }
@@ -819,7 +1038,7 @@ internal static class ChatSessions
             "open" => "화면 열기: " + input?["view"],
             "mark" => input?["clear"] != null ? "표시 지우기" : "화면에 표시",
             "notes" => "학습 메모 " + (input?["command"]?.ToString() is "view" or null ? "확인" : "정리"),
-            "wait" => "기다리기: " + List("for"),
+            "notify" or "wait" => "알림 걸기: " + List("for"),
             _ => tool,
         };
         if (text.Length > 120) text = text[..120] + "…";

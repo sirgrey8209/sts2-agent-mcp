@@ -353,7 +353,7 @@ internal sealed class Markup
         var parts = text.Split("**");
         var sb = new StringBuilder();
         for (int i = 0; i < parts.Length; i++)
-            sb.Append(i % 2 == 1 && i < parts.Length - 1 ? "[b]" + parts[i] + "[/b]" : (i % 2 == 1 ? "**" + parts[i] : parts[i]));
+            sb.Append(i % 2 == 1 && i < parts.Length - 1 ? ChatTheme.BoldTag(parts[i]) : (i % 2 == 1 ? "**" + parts[i] : parts[i]));
         return sb.ToString();
     }
 

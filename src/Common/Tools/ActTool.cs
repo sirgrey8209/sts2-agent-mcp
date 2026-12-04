@@ -30,13 +30,13 @@ internal static class ExternalPlay
 internal sealed class ActTool : ITool
 {
     private readonly ActRunner _runner;
-    private readonly Func<string?>? _guard;
+    private readonly Func<IReadOnlyList<string>, string?>? _guard;
     private readonly bool _external;
 
     /// <param name="external">An endpoint for outside clients: their acts are noted (<see cref="ExternalPlay"/>).</param>
-    /// <param name="guard">Checked before acting (main thread); a returned reason refuses the act.</param>
+    /// <param name="guard">Checked with the actions before acting (main thread); a returned reason refuses the act.</param>
     /// <param name="name">The tool's name (the in-game chat calls it <c>operate</c>).</param>
-    public ActTool(ActRunner runner, bool external = true, Func<string?>? guard = null, string name = "act")
+    public ActTool(ActRunner runner, bool external = true, Func<IReadOnlyList<string>, string?>? guard = null, string name = "act")
     {
         _runner = runner;
         _external = external;
@@ -85,7 +85,7 @@ internal sealed class ActTool : ITool
         }
 
         if (actions.Count == 0) throw new ToolError("`actions` must be a non-empty array of strings");
-        if (_guard != null && await Host.MainThread.Run(_guard) is { } refused) throw new ToolError(refused);
+        if (_guard is { } guard && await Host.MainThread.Run(() => guard(actions)) is { } refused) throw new ToolError(refused);
         if (!_external) return await _runner.Run(actions);
         await Host.MainThread.Run(ExternalPlay.Begin);
         try

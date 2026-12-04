@@ -20,6 +20,10 @@ internal sealed class RewardsHandler : IScreenHandler
     private static System.Collections.Generic.List<NRewardButton> Buttons(NRewardsScreen screen) =>
         Ui.FindAllByPosition<NRewardButton>(screen).Where(b => b.Reward != null && Ui.IsActionable(b)).ToList();
 
+    /// <summary>The rewards listed now, in the order <c>choose &lt;i&gt;</c> uses (empty on other screens).</summary>
+    public static System.Collections.Generic.List<Reward> Listed(GameCtx ctx) =>
+        ctx.Screen is NRewardsScreen screen ? Buttons(screen).Select(b => b.Reward!).ToList() : new();
+
     public ScreenView Render(GameCtx ctx, bool full)
     {
         var view = new ScreenView(Kind);

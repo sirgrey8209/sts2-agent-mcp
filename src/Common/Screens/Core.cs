@@ -131,6 +131,8 @@ internal static class ScreenRegistry
         new CrystalSphereHandler(),
         new BundleHandler(),
         new CardRewardHandler(),
+        new NativeChooseCardHandler(),
+        new NativeCardGridHandler(),
         new RewardsHandler(),
         new MapHandler(),
         new ShopHandler(),

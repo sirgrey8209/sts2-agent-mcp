@@ -333,15 +333,19 @@ internal sealed class MarkTool : ITool
     }
 }
 
-/// <summary>Asks to be told when something happens in the game (the player picks, the turn or the room changes).</summary>
-internal sealed class WaitTool : ITool
+/// <summary>
+/// Sets a notification: when something happens in the game (the player picks, the turn or the room changes), the
+/// agent gets an [자동] message. It does not stop or pause the agent's reply.
+/// </summary>
+internal sealed class NotifyTool : ITool
 {
-    public string Name => "wait";
+    public string Name => "notify";
 
     public string Description =>
-        "Be told when something happens in the game, then end your turn: pick (the player picks on the game screen: " +
-        "a reward, a path, an option), turn (a new turn starts), combat_end, room (the player enters the next room). " +
-        "A message from the player also ends the wait. You get an [자동] message when it happens.";
+        "Set a notification: you get an [자동] message when one of these happens in the game: pick (the player picks " +
+        "on the game screen: a reward, a path, an option), turn (a new turn starts), combat_end, room (the player " +
+        "enters the next room). It only registers the notification; it does not stop or end anything, so go on with " +
+        "your reply to the player as usual. A message from the player clears it.";
 
     public JsonObject InputSchema() => new()
     {
@@ -362,8 +366,9 @@ internal sealed class WaitTool : ITool
         var kinds = ChatToolArgs.Strings(args, "for");
         if (kinds.Count == 0) throw new ToolError("give `for`");
         return MainThread.Run<ToolOutput>(() => ChatSessions.Wait(kinds)
-            ? $"waiting for: {string.Join(", ", kinds)}. End your turn now."
-            : "not in a run: nothing to wait for");
+            ? $"notification set: {string.Join(", ", kinds)}. Nothing else changed; the player has not been told anything " +
+              "by this. Go on with your reply as usual (if you have not said your recommendation and its reasons yet, say them now)."
+            : "not in a run: nothing to be notified of");
     }
 }
 

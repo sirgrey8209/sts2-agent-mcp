@@ -80,12 +80,26 @@ internal sealed class ChoiceBroker : ICardSelector
         }
     }
 
+    private bool _whileActing = true;
+
+    /// <summary>Main thread. Whether selections asked for while an agent acts are taken (true), or shown on the game's
+    /// own screens for the player to pick (false; the in-game chat's co-play Low and commentary).</summary>
+    public bool InterceptWhileActing
+    {
+        get => _whileActing;
+        set
+        {
+            _whileActing = value;
+            Refresh();
+        }
+    }
+
     /// <summary>Main thread. Puts the selector on or takes it off as the moment needs (never while a selection it
     /// took is still waiting for its answer).</summary>
     public void Refresh()
     {
         if (!RunManager.Instance.IsInProgress) return;
-        bool want = AlwaysIntercept || AgentLock.Held || Pending != null;
+        bool want = AlwaysIntercept || _whileActing && AgentLock.Held || Pending != null;
         bool registered = ReferenceEquals(CardSelectCmd.Selector, this);
         if (want && !registered)
         {

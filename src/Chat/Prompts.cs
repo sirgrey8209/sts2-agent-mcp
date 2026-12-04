@@ -65,6 +65,26 @@ internal static class Prompts
         return string.Join("\n\n", parts.Where(p => p.Length > 0));
     }
 
+    /// <summary>The guidance for one scene of the game (<c>scene-&lt;key&gt;</c>, e.g. scene-map), sent once when the
+    /// scene is first entered; empty when there is none.</summary>
+    public static string Scene(string key) => Optional("scene-" + key).Trim();
+
+    /// <summary>A scene's name as the agent sees it.</summary>
+    public static string SceneName(string key) => key switch
+    {
+        "menu" => "메인 메뉴",
+        "combat" => "전투",
+        "card-choice" => "카드 선택",
+        "rewards" => "전투 보상과 카드 보상",
+        "map" => "지도",
+        "ancient" => "니오우와 고대의 존재",
+        "event" => "이벤트",
+        "rest" => "휴식처",
+        "shop" => "상점",
+        "treasure" => "보물상자·유물 고르기",
+        _ => key,
+    };
+
     private static string Fragment(string name) => UserFile(name) ?? Builtin(name) ?? "";
 
     /// <summary>A fragment that may not exist (persona, character tips): empty without a warning.</summary>

@@ -17,11 +17,15 @@ internal sealed class MapHandler : IScreenHandler
 
     public bool Matches(GameCtx ctx) => ctx.Screen is NMapScreen && ctx.Run != null;
 
+    /// <summary>The points the player could click now: like the game, none while travel is off (the current room is not
+    /// done yet, e.g. the map opened over Neow's event).</summary>
     private static List<NMapPoint> Travelable(NMapScreen screen) =>
-        Ui.FindAll<NMapPoint>(screen)
-            .Where(p => p.State == MapPointState.Travelable && p.Point != null)
-            .OrderBy(p => p.Point!.coord.col)
-            .ToList();
+        !screen.IsTravelEnabled
+            ? new List<NMapPoint>()
+            : Ui.FindAll<NMapPoint>(screen)
+                .Where(p => p.State == MapPointState.Travelable && p.Point != null)
+                .OrderBy(p => p.Point!.coord.col)
+                .ToList();
 
     /// <summary>
     /// Coordinates of the next choices, in the order `choose &lt;i&gt;` uses. Falls back to the current node's children
@@ -60,11 +64,23 @@ internal sealed class MapHandler : IScreenHandler
         catch { /* act not fully set up yet */ }
 
         var options = Travelable(screen);
-        view.Add("next:");
-        for (int i = 0; i < options.Count; i++)
+        bool locked = !screen.IsTravelEnabled;
+        if (locked)
         {
-            var p = options[i].Point!;
-            view.Add($"  {i} r{p.coord.row} c{p.coord.col} {p.PointType}");
+            // Only looking: the room under the map is not done yet. Show where the paths go without choices.
+            view.Add("travel locked: the current room is not finished yet (close the map and finish it first)");
+            var next = run.VisitedMapCoords.Count > 0 ? map.GetPoint(run.VisitedMapCoords[^1])?.Children.OrderBy(c => c.coord.col).ToList() : null;
+            if (next is { Count: > 0 })
+                view.Add("next after this room: " + string.Join(", ", next.Select(p => $"r{p.coord.row} c{p.coord.col} {p.PointType}")));
+        }
+        else
+        {
+            view.Add("next:");
+            for (int i = 0; i < options.Count; i++)
+            {
+                var p = options[i].Point!;
+                view.Add($"  {i} r{p.coord.row} c{p.coord.col} {p.PointType}");
+            }
         }
 
         view.Add("legend: M monster, E elite, R rest, S shop, T treasure, ? unknown, A ancient, B boss");
@@ -81,7 +97,7 @@ internal sealed class MapHandler : IScreenHandler
         }
         try { view.Add($"  r{map.BossMapPoint.coord.row}: B"); } catch { }
 
-        view.Actions = "choose <i>";
+        view.Actions = locked ? "close (back to the room)" : "choose <i>";
         return view;
     }
 
@@ -103,8 +119,16 @@ internal sealed class MapHandler : IScreenHandler
 
     public ExecResult Execute(GameCtx ctx, ActionSpec action)
     {
-        if (action.Verb != "choose") return ExecResult.Fail($"unknown map action '{action.Verb}'");
         var screen = (NMapScreen)ctx.Screen!;
+        if (action.Verb == "close")
+        {
+            screen.Close(animateOut: false);
+            return ExecResult.Ok(SettleMode.ScreenChange);
+        }
+        if (action.Verb != "choose") return ExecResult.Fail($"unknown map action '{action.Verb}'");
+        if (!screen.IsTravelEnabled)
+            return ExecResult.Fail("can't travel yet: this map is open over a room that is not finished (e.g. Neow's event). " +
+                                   "Use 'close' to go back to the room and finish it first.");
         var options = Travelable(screen);
         int? i = action.IntArg(0);
         if (i == null || i < 0 || i >= options.Count) return ExecResult.Fail($"choose 0-{options.Count - 1}");

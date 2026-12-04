@@ -40,7 +40,7 @@ internal sealed class AgentSession
     public static readonly string[] AllowedTools =
     {
         "mcp__sts2__look", "mcp__sts2__info", "mcp__sts2__info_grep", "mcp__sts2__open", "mcp__sts2__mark",
-        "mcp__sts2__operate", "mcp__sts2__wait", "mcp__sts2__notes",
+        "mcp__sts2__operate", "mcp__sts2__notify", "mcp__sts2__notes",
     };
 
     // Fixed for now (docs/chat-roadmap.md): Sonnet at medium effort.
@@ -63,7 +63,7 @@ internal sealed class AgentSession
 
     /// <param name="sessionId">A conversation to resume (from an earlier game start), or null.</param>
     /// <param name="systemPrompt">Read each time the process starts, so prompt changes apply on the next start.</param>
-    public AgentSession(Config config, string runKey, string? sessionId, Func<string> systemPrompt)
+    public AgentSession(Config config, string? runKey, string? sessionId, Func<string> systemPrompt)
     {
         _config = config;
         RunKey = runKey;
@@ -72,8 +72,12 @@ internal sealed class AgentSession
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Stop();
     }
 
-    /// <summary>The run this play session belongs to (null for the control session).</summary>
-    public string? RunKey { get; }
+    /// <summary>The run this session belongs to; null while it waits at the main menu for the next run (it becomes
+    /// that run's session when the run starts). Main thread.</summary>
+    public string? RunKey { get; set; }
+
+    /// <summary>The run's character id (picks the character tips in the system prompt); null before the run.</summary>
+    public volatile string? Character;
     public string? SessionId => _sessionId;
     /// <summary>Whether anything was ever sent in this conversation (here or before a restart).</summary>
     public bool Started => _sessionId != null || _sentAny;

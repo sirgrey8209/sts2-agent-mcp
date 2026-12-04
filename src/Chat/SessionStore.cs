@@ -40,10 +40,27 @@ internal sealed class SessionStore
             ? Str(run["id"])
             : null;
 
+    /// <summary>The session id of a run, ended or not (the last run's conversation stays at the main menu).</summary>
+    public string? AnyId(string runKey) => Runs[runKey] is JsonObject run ? Str(run["id"]) : null;
+
+    /// <summary>Keeps a run's session id; a run already ended stays ended.</summary>
     public void SetPlayId(string runKey, string id)
     {
-        Runs[runKey] = new JsonObject { ["id"] = id, ["ended"] = false, ["at"] = DateTime.Now.ToString("s") };
+        bool ended = Runs[runKey] is JsonObject old && old["ended"] is JsonValue e && e.TryGetValue(out bool done) && done;
+        Runs[runKey] = new JsonObject { ["id"] = id, ["ended"] = ended, ["at"] = DateTime.Now.ToString("s") };
         Save();
+    }
+
+    /// <summary>The run whose conversation the main menu shows (the last run started or continued).</summary>
+    public string? LastRun
+    {
+        get => Str(_root["last"]);
+        set
+        {
+            if (value == null) _root.Remove("last");
+            else _root["last"] = value;
+            Save();
+        }
     }
 
     public void MarkEnded(string runKey)
@@ -72,6 +89,7 @@ internal sealed class SessionStore
     public void ForgetSessions()
     {
         _root["runs"] = new JsonObject();
+        _root.Remove("last");
         Save();
     }
 

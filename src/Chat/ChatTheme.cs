@@ -100,17 +100,24 @@ internal static class ChatTheme
 
     /// <summary>
     /// **bold** in chat text. The Korean substitute font's bold face looked the same as its regular one, so the bold
-    /// face is drawn heavier (embolden) to make emphasis show.
+    /// face is drawn a little heavier (embolden) with a pixel more between letters, so the strokes do not run together;
+    /// the markup also gives it a brighter color (<see cref="EmphasisColor"/>).
     /// </summary>
     private static Font? EmphasisFont
     {
         get
         {
             if (_emphasis != null || Bold == null && Regular == null) return _emphasis;
-            _emphasis = new FontVariation { BaseFont = Bold ?? Regular, VariationEmbolden = 0.7f };
+            _emphasis = new FontVariation { BaseFont = Bold ?? Regular, VariationEmbolden = 0.35f, SpacingGlyph = 1 };
             return _emphasis;
         }
     }
+
+    /// <summary>The color of **bold** text: brighter than the body text.</summary>
+    public const string EmphasisColor = "#ffffff";
+
+    /// <summary>BBCode for one **bold** piece.</summary>
+    public static string BoldTag(string inner) => $"[color={EmphasisColor}][b]{inner}[/b][/color]";
 
     /// <summary>A text label in the game's dialogue style.</summary>
     public static void StyleText(Control label, int size = FontSize, Color? color = null)
@@ -266,7 +273,7 @@ internal static class ChatTheme
             // **bold** pairs
             var parts = line.Split("**");
             for (int i = 0; i < parts.Length; i++)
-                sb.Append(i % 2 == 1 && i < parts.Length - 1 ? "[b]" + parts[i] + "[/b]" : (i % 2 == 1 ? "**" + parts[i] : parts[i]));
+                sb.Append(i % 2 == 1 && i < parts.Length - 1 ? BoldTag(parts[i]) : (i % 2 == 1 ? "**" + parts[i] : parts[i]));
             sb.Append('\n');
         }
         return sb.ToString().TrimEnd('\n');
